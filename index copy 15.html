@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arkitektur - Kartverktyg</title>
+    
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            background-color: #111;
+        }
+
+        #map {
+            width: 100%;
+            height: 100vh;
+            background-color: #222222; 
+            cursor: default;
+        }
+
+        .leaflet-tile-pane {
+            opacity: 0.8;
+            transition: opacity 0.3s ease;
+        }
+
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 320px;
+            max-height: calc(100vh - 40px);
+            overflow-y: auto;
+            z-index: 9999; 
+            background: rgba(25, 25, 25, 0.95);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+
+        #loader {
+            display: none;
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            z-index: 10000;
+            background: #facc15;
+            color: black;
+            padding: 8px 16px;
+            border-radius: 9999px;
+            font-weight: bold;
+            font-size: 14px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+
+        .crop-handle {
+            background: #facc15;
+            color: #000;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.5);
+            border: 2px solid #fff;
+        }
+        .crop-handle.center { cursor: move; }
+        .crop-handle.resize { cursor: nwse-resize; }
+
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #555; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #888; }
+
+        details > summary { list-style: none; }
+        details > summary::-webkit-details-marker { display: none; }
+        .caret { transition: transform 0.2s ease; }
+        details[open] .caret { transform: rotate(180deg); }
+        
+        #searchResults ul::-webkit-scrollbar { width: 4px; }
+        #searchResults ul::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 2px; }
+    </style>
+</head>
+<body class="text-gray-200">
+
+    <div id="map"></div>
+    <div id="loader">Hämtar data...</div>
+
+    <!-- Export Overlay Skärm -->
+    <div id="exportOverlay" class="fixed inset-0 bg-[#111111] z-[10000] hidden flex-col items-center justify-center">
+        <div class="text-yellow-400 font-bold text-2xl mb-6 tracking-wide">Genererar matematisk SVG...</div>
+        <div class="text-gray-400 text-sm mb-8">Räknar ut perfekt beskuren geometri för ditt utsnitt. Vänligen vänta.</div>
+        <div class="w-16 h-16 border-4 border-yellow-400 border-t-transparent rounded-full animate-spin"></div>
+    </div>
+
+    <!-- UI Kontrollpanel -->
+    <div id="ui-panel" class="rounded-xl shadow-2xl p-5 flex flex-col gap-4">
+        
+        <div>
+            <h1 class="text-2xl font-bold text-white mb-1">Kartgrafik</h1>
+            <p class="text-xs text-gray-400">Generera arkitektoniska utsnitt</p>
+        </div>
+
+        <!-- Sök Sektion -->
+        <div class="space-y-2 relative">
+            <div class="flex gap-2 relative z-10">
+                <input type="text" id="searchInput" placeholder="T.ex. Hamntorget, Helsingborg" 
+                    class="w-full bg-gray-800 border border-gray-700 rounded p-2 text-sm focus:outline-none focus:border-yellow-400 focus:ring-1 focus:ring-yellow-400 transition-colors">
+                <button id="searchBtn" class="bg-gray-700 hover:bg-gray-600 px-3 py-2 rounded transition-colors text-sm">Sök</button>
+            </div>
+            <div id="searchResults" class="absolute top-full left-0 right-0 bg-gray-800 border border-gray-700 rounded mt-1 shadow-xl z-50 text-xs hidden"></div>
+        </div>
+
+        <hr class="border-gray-700">
+
+        <!-- Manuell Hämtning av Data -->
+        <button id="fetchDataBtn" class="w-full bg-gray-600 text-gray-400 font-medium py-3 rounded transition-colors text-sm flex justify-center items-center gap-2 border border-gray-500 cursor-not-allowed">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            Hämta Vektorer
+        </button>
+
+        <hr class="border-gray-700">
+
+        <!-- Synlighet & Linjer -->
+        <details class="group" open>
+            <summary class="flex justify-between items-center cursor-pointer text-xs font-semibold text-gray-400 uppercase tracking-wider outline-none">
+                <span>Lager & Tjocklek</span>
+                <svg class="caret w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+            </summary>
+            <div class="mt-3 space-y-3 bg-gray-800/50 p-3 rounded border border-gray-700/50">
+                <div class="flex items-center justify-between">
+                    <label class="flex items-center gap-2 text-sm cursor-pointer">
+                        <input type="checkbox" id="showBuildings" checked class="rounded bg-gray-700 border-gray-600 text-yellow-500 focus:ring-yellow-500">
+                        Byggnader
+                    </label>
+                </div>
+                <div class="flex items-center justify-between">
+                    <label class="flex items-center gap-2 text-sm cursor-pointer">
+                        <input type="checkbox" id="showRoads" checked class="rounded bg-gray-700 border-gray-600 text-yellow-500 focus:ring-yellow-500">
+                        Vägar
+                    </label>
+                </div>
+                <div class="flex items-center justify-between">
+                    <label class="flex items-center gap-2 text-sm cursor-pointer">
+                        <input type="checkbox" id="showKvarter" checked class="rounded bg-gray-700 border-gray-600 text-yellow-500 focus:ring-yellow-500">
+                        Kvarter/Fastigheter
+                    </label>
+                </div>
+                <div class="flex items-center justify-between">
+                    <label class="flex items-center gap-2 text-sm cursor-pointer">
+                        <input type="checkbox" id="showWater" checked class="rounded bg-gray-700 border-gray-600 text-yellow-500 focus:ring-yellow-500">
+                        Vatten
+                    </label>
+                </div>
+                <div class="flex items-center justify-between">
+                    <label class="flex items-center gap-2 text-sm cursor-pointer">
+                        <input type="checkbox" id="showCoastline" checked class="rounded bg-gray-700 border-gray-600 text-yellow-500 focus:ring-yellow-500">
+                        Vattenkant
+                    </label>
+                </div>
+                
+                <hr class="border-gray-700">
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Tjocklek Byggnadskontur</span>
+                    <input type="number" id="weightBuilding" value="0.5" step="0.1" min="0" max="10" class="w-16 bg-gray-700 border border-gray-600 rounded p-1 text-sm text-center">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Tjocklek Vattenkant</span>
+                    <input type="number" id="weightCoastline" value="1.0" step="0.1" min="0" max="10" class="w-16 bg-gray-700 border border-gray-600 rounded p-1 text-sm text-center">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Tjocklek Vägar</span>
+                    <input type="number" id="weightRoad" value="1.0" step="0.5" min="0" max="20" class="w-16 bg-gray-700 border border-gray-600 rounded p-1 text-sm text-center">
+                </div>
+            </div>
+        </details>
+
+        <hr class="border-gray-700">
+
+        <!-- Färginställningar -->
+        <details class="group">
+            <summary class="flex justify-between items-center cursor-pointer text-xs font-semibold text-gray-400 uppercase tracking-wider outline-none">
+                <span>Färger & Bakgrund</span>
+                <svg class="caret w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+            </summary>
+            <div class="mt-3 space-y-3 bg-gray-800/50 p-3 rounded border border-gray-700/50">
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Standard Byggnad</span>
+                    <input type="color" id="colorBuilding" value="#ffffff" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Markerad Byggnad</span>
+                    <input type="color" id="colorHighlight" value="#facc15" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Kartbakgrund</span>
+                    <input type="color" id="colorBg" value="#222222" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Kvarter/Fastigheter</span>
+                    <input type="color" id="colorKvarter" value="#2d3748" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Vattenyta</span>
+                    <input type="color" id="colorWater" value="#2a3a47" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Vattenkant</span>
+                    <input type="color" id="colorCoastline" value="#ffffff" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Vägar</span>
+                    <input type="color" id="colorRoad" value="#475c6d" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Byggnadskontur</span>
+                    <input type="color" id="colorBuildingStroke" value="#cccccc" class="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0">
+                </div>
+                <hr class="border-gray-700">
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <span class="text-sm">Baskarta Transparens</span>
+                        <span id="rasterOpacityValue" class="text-xs text-yellow-400 font-bold">80%</span>
+                    </div>
+                    <input type="range" id="rasterOpacity" min="0" max="1" step="0.05" value="0.8" class="w-full accent-yellow-500 cursor-pointer">
+                </div>
+            </div>
+        </details>
+
+        <hr class="border-gray-700">
+
+        <!-- Utsnitt och Export -->
+        <div class="space-y-2">
+            
+            <div class="flex gap-2">
+                <select id="cropFormat" class="flex-1 bg-gray-800 border border-gray-600 rounded p-1.5 text-xs text-white outline-none focus:border-yellow-500">
+                    <option value="free">Fritt format</option>
+                    <option value="a4" selected>A4 (Stående)</option>
+                    <option value="a4l">A4 (Liggande)</option>
+                    <option value="a3">A3 (Stående)</option>
+                    <option value="a3l">A3 (Liggande)</option>
+                    <option value="a2">A2 (Stående)</option>
+                    <option value="a2l">A2 (Liggande)</option>
+                    <option value="a1">A1 (Stående)</option>
+                    <option value="a1l">A1 (Liggande)</option>
+                    <option value="a0">A0 (Stående)</option>
+                    <option value="a0l">A0 (Liggande)</option>
+                </select>
+            </div>
+            
+            <div class="flex items-center justify-between bg-gray-800 border border-gray-600 rounded p-1">
+                <span class="text-xs text-gray-400 pl-2">Rotation</span>
+                <div class="flex items-center gap-1">
+                    <button id="rotLeft" class="px-2 py-1 bg-gray-700 hover:bg-gray-600 rounded text-xs text-white">↺</button>
+                    <span id="rotLabel" class="text-xs w-10 text-center text-yellow-400 font-bold">0°</span>
+                    <button id="rotRight" class="px-2 py-1 bg-gray-700 hover:bg-gray-600 rounded text-xs text-white">↻</button>
+                </div>
+            </div>
+            
+            <button id="toggleCropBtn" class="w-full bg-gray-800 border border-yellow-500 hover:bg-gray-700 text-yellow-400 py-1.5 rounded transition-colors text-xs font-bold mt-1">Aktivera Utsnitt</button>
+            <button id="exportSvgBtn" class="w-full bg-green-700 hover:bg-green-600 py-2 rounded transition-colors text-sm font-medium opacity-50 cursor-not-allowed mt-2" disabled>Exportera Utsnitt till SVG</button>
+        </div>
+        
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/osmtogeojson@3.0.0-beta.4/osmtogeojson.js"></script>
+
+    <script>
+        // --- TILLSTÅND / STATE ---
+        const state = {
+            selectedBuildingIds: new Set(),
+            loadedFeatures: new Set(),
+            colors: {
+                building: '#ffffff', highlight: '#facc15', bg: '#222222',
+                water: '#2a3a47', coastline: '#ffffff', road: '#475c6d', 
+                buildingStroke: '#cccccc', kvarter: '#2d3748'
+            },
+            weights: { building: 0.5, coastline: 1.0, road: 1.0 },
+            visibility: { buildings: true, water: true, coastline: true, roads: true, kvarter: true },
+            rasterOpacity: 0.8
+        };
+
+        // --- INITIERA KARTA ---
+        const svgRenderer = L.svg({ padding: 0.2 });
+
+        const map = L.map('map', {
+            zoomControl: false, preferCanvas: false, renderer: svgRenderer
+        }).setView([56.0461, 12.6945], 16);
+
+        L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap &copy; CARTO', subdomains: 'abcd', maxZoom: 20, crossOrigin: true
+        }).addTo(map);
+
+        document.querySelector('.leaflet-tile-pane').style.opacity = state.rasterOpacity;
+
+        // Skapa Panes i rätt ordning (lägsta till högsta z-index)
+        ['waterPane', 'coastlinePane', 'kvarterPane', 'roadPane', 'buildingPane', 'cropPane'].forEach((name, i) => {
+            map.createPane(name);
+            map.getPane(name).style.zIndex = 390 + (i * 10);
+        });
+
+        // Initiera Vektorlager
+        const waterLayer = L.geoJSON(null, { 
+            smoothFactor: 0, 
+            style: () => ({ fillColor: state.colors.water, fillOpacity: 1, color: state.visibility.coastline ? state.colors.coastline : 'transparent', weight: state.visibility.coastline ? state.weights.coastline : 0 }), 
+            pane: 'waterPane' 
+        }).addTo(map);
+
+        const coastlineLayer = L.geoJSON(null, {
+            smoothFactor: 0,
+            style: () => ({ color: state.colors.coastline, weight: state.weights.coastline, opacity: state.visibility.coastline ? 1 : 0, fill: false }),
+            pane: 'coastlinePane'
+        }).addTo(map);
+
+        const kvarterLayer = L.geoJSON(null, {
+            smoothFactor: 0,
+            style: () => ({ fillColor: state.colors.kvarter, fillOpacity: 1, color: 'transparent', weight: 0 }),
+            pane: 'kvarterPane'
+        }).addTo(map);
+
+        const roadLayer = L.geoJSON(null, { smoothFactor: 0, style: () => ({ color: state.colors.road, weight: state.weights.road, opacity: 1, fill: false }), pane: 'roadPane' }).addTo(map);
+        const buildingsLayer = L.geoJSON(null, { smoothFactor: 0, style: getBuildingStyle, onEachFeature: onEachBuilding, pane: 'buildingPane' }).addTo(map);
+
+        document.getElementById('map').style.backgroundColor = state.colors.bg;
+
+        // --- STYLING LOGIK ---
+        function getBuildingStyle(feature) {
+            const id = feature.id || (feature.properties && feature.properties.id);
+            return {
+                fillColor: state.selectedBuildingIds.has(id) ? state.colors.highlight : state.colors.building,
+                fillOpacity: 1, color: state.colors.buildingStroke, weight: state.weights.building
+            };
+        }
+
+        function updateStyles(layerGroup, styleFunc) { layerGroup.eachLayer(layer => layer.setStyle(styleFunc(layer.feature))); }
+        function updateAllBuildingStyles() { updateStyles(buildingsLayer, getBuildingStyle); }
+        function updateRoadStyles() { roadLayer.setStyle({ color: state.colors.road, weight: state.weights.road }); }
+        
+        function updateWaterAndCoastlineStyles() {
+            const showEdge = state.visibility.coastline;
+            waterLayer.setStyle({
+                fillColor: state.colors.water,
+                color: showEdge ? state.colors.coastline : 'transparent',
+                weight: showEdge ? state.weights.coastline : 0
+            });
+            coastlineLayer.setStyle({ color: state.colors.coastline, weight: state.weights.coastline, opacity: showEdge ? 1 : 0 });
+        }
+
+        function updateKvarterStyles() {
+            kvarterLayer.setStyle({ fillColor: state.colors.kvarter });
+        }
+
+        function onEachBuilding(feature, layer) {
+            layer.on({
+                click: function(e) {
+                    L.DomEvent.stopPropagation(e);
+                    const id = feature.id || feature.properties.id;
+                    state.selectedBuildingIds.has(id) ? state.selectedBuildingIds.delete(id) : state.selectedBuildingIds.add(id);
+                    layer.setStyle(getBuildingStyle(feature));
+                },
+                mouseover: function(e) { if (!state.selectedBuildingIds.has(feature.id || feature.properties.id)) layer.setStyle({ fillColor: '#e5e7eb' }); },
+                mouseout: function(e) { layer.setStyle(getBuildingStyle(feature)); }
+            });
+        }
+
+        // --- UTSNITTSHANTERARE (CROP) ---
+        const cropManager = {
+            active: false, format: 'a4', angle: 0, 
+            center: null, width_px: 0, height_px: 0, 
+            polygon: null, mask: null, centerMarker: null, resizeMarker: null,
+            
+            init: function() {
+                this.center = map.getCenter();
+                this.format = document.getElementById('cropFormat').value;
+                this.updateDimensionsFromFormat();
+
+                const centerIcon = L.divIcon({ className: 'crop-handle center', html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M19 9l3 3-3 3M9 19l3 3 3-3M2 12h20M12 2v20"/></svg>', iconSize: [28,28], iconAnchor: [14, 14] });
+                const resizeIcon = L.divIcon({ className: 'crop-handle resize', html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>', iconSize: [28,28], iconAnchor: [14, 14] });
+
+                this.polygon = L.polygon(this.getPolygonLatLngs(), { color: '#facc15', weight: 2, dashArray: '6,6', fill: false, interactive: false, pane: 'cropPane' }).addTo(map);
+                this.mask = L.polygon(this.getMaskCoordinates(), { color: 'transparent', fillColor: '#000', fillOpacity: 0.6, interactive: false, pane: 'cropPane' }).addTo(map);
+                this.centerMarker = L.marker(this.center, { icon: centerIcon, draggable: true, pane: 'cropPane' }).addTo(map);
+                this.resizeMarker = L.marker(this.getPolygonLatLngs()[2], { icon: resizeIcon, draggable: true, pane: 'cropPane' }).addTo(map);
+
+                this.centerMarker.on('drag', (e) => this.onDragCenter(e));
+                this.resizeMarker.on('drag', (e) => this.onDragResize(e));
+                
+                this.active = true;
+                this.updateBtnState();
+            },
+
+            updateDimensionsFromFormat: function() {
+                let baseW = 4000; 
+                const isLandscape = this.format.endsWith('l');
+                const ratio = 1.4142;
+
+                if (this.format.startsWith('a')) {
+                    if(this.format.includes('4')) baseW = 3000;
+                    if(this.format.includes('3')) baseW = 4500;
+                    if(this.format.includes('2')) baseW = 6500;
+                    if(this.format.includes('1')) baseW = 9000;
+                    if(this.format.includes('0')) baseW = 12000;
+
+                    if (isLandscape) {
+                        this.width_px = baseW * ratio;
+                        this.height_px = baseW;
+                    } else {
+                        this.width_px = baseW;
+                        this.height_px = baseW * ratio;
+                    }
+                } else {
+                    this.width_px = 4000;
+                    this.height_px = 3000;
+                }
+            },
+
+            getPolygonLatLngs: function() {
+                const centerProj = map.project(this.center, 18);
+                const w = this.width_px;
+                const h = this.height_px;
+                const rad = this.angle * Math.PI / 180;
+                const cos = Math.cos(rad);
+                const sin = Math.sin(rad);
+
+                const corners = [ [-w/2, -h/2], [w/2, -h/2], [w/2, h/2], [-w/2, h/2] ];
+
+                return corners.map(c => {
+                    const rx = c[0] * cos - c[1] * sin;
+                    const ry = c[0] * sin + c[1] * cos;
+                    return map.unproject(L.point(centerProj.x + rx, centerProj.y + ry), 18);
+                });
+            },
+            
+            getMaskCoordinates: function() {
+                return [ [[-90, -360], [90, -360], [90, 360], [-90, 360]], this.getPolygonLatLngs() ];
+            },
+
+            onDragCenter: function(e) {
+                this.center = e.target.getLatLng();
+                this.updateDraw();
+            },
+            
+            onDragResize: function(e) {
+                const handleProj = map.project(e.target.getLatLng(), 18);
+                const centerProj = map.project(this.center, 18);
+                const dx = handleProj.x - centerProj.x;
+                const dy = handleProj.y - centerProj.y;
+
+                const rad = -this.angle * Math.PI / 180;
+                const cos = Math.cos(rad);
+                const sin = Math.sin(rad);
+                const unrotX = dx * cos - dy * sin;
+                const unrotY = dx * sin + dy * cos;
+
+                let newW = Math.abs(unrotX * 2);
+                let newH = Math.abs(unrotY * 2);
+
+                if (newW < 500) newW = 500;
+                if (newH < 500) newH = 500;
+
+                if (this.format !== 'free') {
+                    const ratio = 1.4142;
+                    const isLandscape = this.format.endsWith('l');
+                    if (isLandscape) newH = newW / ratio;
+                    else newH = newW * ratio;
+                }
+
+                this.width_px = newW;
+                this.height_px = newH;
+                this.updateDraw();
+            },
+            
+            updateDraw: function() {
+                if(!this.active) return;
+                const latlngs = this.getPolygonLatLngs();
+                this.polygon.setLatLngs(latlngs);
+                this.mask.setLatLngs(this.getMaskCoordinates());
+                this.centerMarker.setLatLng(this.center);
+                this.resizeMarker.setLatLng(latlngs[2]);
+            },
+
+            changeFormat: function(format) {
+                this.format = format;
+                this.updateDimensionsFromFormat();
+                this.updateDraw();
+            },
+
+            setAngle: function(val) {
+                this.angle = val % 360;
+                if (this.angle < 0) this.angle += 360;
+                document.getElementById('rotLabel').innerText = this.angle + '°';
+                this.updateDraw();
+            },
+
+            remove: function() {
+                if(this.polygon) map.removeLayer(this.polygon);
+                if(this.mask) map.removeLayer(this.mask);
+                if(this.centerMarker) map.removeLayer(this.centerMarker);
+                if(this.resizeMarker) map.removeLayer(this.resizeMarker);
+                this.active = false;
+                this.updateBtnState();
+            },
+
+            updateBtnState: function() {
+                const fetchBtn = document.getElementById('fetchDataBtn');
+                const expBtn = document.getElementById('exportSvgBtn');
+                if (this.active) {
+                    fetchBtn.classList.replace('bg-gray-600', 'bg-blue-600');
+                    fetchBtn.classList.replace('text-gray-400', 'text-white');
+                    fetchBtn.classList.replace('border-gray-500', 'border-blue-400');
+                    fetchBtn.classList.add('hover:bg-blue-500', 'shadow-[0_0_15px_rgba(37,99,235,0.4)]');
+                    fetchBtn.classList.remove('cursor-not-allowed');
+                    
+                    expBtn.disabled = false;
+                    expBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+                } else {
+                    fetchBtn.classList.replace('bg-blue-600', 'bg-gray-600');
+                    fetchBtn.classList.replace('text-white', 'text-gray-400');
+                    fetchBtn.classList.replace('border-blue-400', 'border-gray-500');
+                    fetchBtn.classList.remove('hover:bg-blue-500', 'shadow-[0_0_15px_rgba(37,99,235,0.4)]');
+                    fetchBtn.classList.add('cursor-not-allowed');
+                    
+                    expBtn.disabled = true;
+                    expBtn.classList.add('opacity-50', 'cursor-not-allowed');
+                }
+            }
+        };
+
+        // UI Event Listeners för Utsnitt
+        document.getElementById('toggleCropBtn').addEventListener('click', (e) => {
+            if(cropManager.active) {
+                cropManager.remove();
+                e.target.innerText = 'Aktivera Utsnitt';
+                e.target.classList.replace('text-white', 'text-yellow-400');
+                e.target.classList.replace('border-gray-500', 'border-yellow-500');
+            } else {
+                cropManager.init();
+                e.target.innerText = 'Avbryt Utsnitt';
+                e.target.classList.replace('text-yellow-400', 'text-white');
+                e.target.classList.replace('border-yellow-500', 'border-gray-500');
+            }
+        });
+
+        document.getElementById('cropFormat').addEventListener('change', (e) => {
+            if (cropManager.active) cropManager.changeFormat(e.target.value);
+        });
+
+        document.getElementById('rotLeft').addEventListener('click', () => { if(cropManager.active) cropManager.setAngle(cropManager.angle - 5); });
+        document.getElementById('rotRight').addEventListener('click', () => { if(cropManager.active) cropManager.setAngle(cropManager.angle + 5); });
+
+
+        // --- MANUELL DATA HÄMTNING (Vektorer) ---
+        let currentAbortController = null;
+
+        async function fetchBuildingsInView() {
+            if (!cropManager.active) {
+                alert("Du måste aktivera ett utsnitt innan du kan hämta vektorer.");
+                return;
+            }
+            if (map.getZoom() < 12) {
+                alert("Zooma in lite närmare innan du hämtar vektorer för att inte överbelasta servern.");
+                return;
+            }
+
+            buildingsLayer.clearLayers();
+            waterLayer.clearLayers();
+            coastlineLayer.clearLayers();
+            kvarterLayer.clearLayers();
+            roadLayer.clearLayers();
+            state.loadedFeatures.clear();
+            state.selectedBuildingIds.clear();
+
+            if (currentAbortController) currentAbortController.abort();
+            currentAbortController = new AbortController();
+            const signal = currentAbortController.signal;
+
+            const fetchBounds = L.latLngBounds(cropManager.getPolygonLatLngs());
+            const bbox = `${fetchBounds.getSouth()},${fetchBounds.getWest()},${fetchBounds.getNorth()},${fetchBounds.getEast()}`;
+            
+            const query = `
+                [out:json][timeout:15][bbox:${bbox}];
+                (
+                  wr["building"];
+                  wr["building:part"];
+                  way["highway"]["highway"!~"path|footway|steps|pedestrian|track"];
+                  wr["natural"="water"];
+                  wr["waterway"];
+                  way["natural"="coastline"];
+                  wr["landuse"~"residential|commercial|retail|industrial|institutional|construction|brownfield|cemetery|allotments"];
+                );
+                out body;
+                >;
+                out skel qt;
+            `;
+
+            const loader = document.getElementById('loader');
+            loader.innerText = "Laddar ner vektorer...";
+            loader.style.display = 'block';
+
+            try {
+                const endpoints = ['https://overpass-api.de/api/interpreter', 'https://lz4.overpass-api.de/api/interpreter'];
+                let response = null;
+
+                for(const url of endpoints) {
+                    try {
+                        response = await fetch(url + '?data=' + encodeURIComponent(query), { method: 'GET', signal });
+                        if(response.ok) break;
+                    } catch(err) { if (err.name === 'AbortError') throw err; }
+                }
+
+                if (!response || !response.ok) throw new Error("Network");
+                
+                loader.innerText = "Konverterar data...";
+                const data = await response.json();
+                if (signal.aborted) return;
+                
+                const geojson = osmtogeojson(data);
+                loader.innerText = "Ritar geometri...";
+                await new Promise(r => setTimeout(r, 20));
+
+                const newBuildings = [], newWater = [], newCoastlines = [], newKvarter = [], newRoads = [];
+
+                geojson.features.forEach(f => {
+                    const id = f.id; 
+                    if (state.loadedFeatures.has(id)) return;
+                    if(!f.properties) f.properties = {};
+                    f.properties.id = id;
+                    
+                    if (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon') {
+                        if (f.properties.building || f.properties['building:part']) newBuildings.push(f);
+                        else if (f.properties.natural === 'water' || f.properties.waterway) newWater.push(f);
+                        else if (f.properties.landuse) newKvarter.push(f);
+                    } else if (f.geometry.type === 'LineString' || f.geometry.type === 'MultiLineString') {
+                        if (f.properties.highway) newRoads.push(f);
+                        else if (f.properties.natural === 'coastline') newCoastlines.push(f);
+                    }
+                    state.loadedFeatures.add(id);
+                });
+
+                // Sorterar hus för att säkerställa att delar (parts) ligger klickbara ovanpå bottenplattan
+                newBuildings.sort((a, b) => {
+                    function getArea(f) {
+                        if (f.geometry.type !== 'Polygon') return Infinity;
+                        const coords = f.geometry.coordinates[0];
+                        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+                        for (let i = 0; i < coords.length; i++) {
+                            const pt = Array.isArray(coords[i][0]) ? coords[i][0] : coords[i]; 
+                            if (pt[0] < minX) minX = pt[0];
+                            if (pt[0] > maxX) maxX = pt[0];
+                            if (pt[1] < minY) minY = pt[1];
+                            if (pt[1] > maxY) maxY = pt[1];
+                        }
+                        return (maxX - minX) * (maxY - minY);
+                    }
+                    return getArea(b) - getArea(a); 
+                });
+
+                if (newBuildings.length > 0) buildingsLayer.addData(newBuildings);
+                if (newWater.length > 0) waterLayer.addData(newWater);
+                if (newCoastlines.length > 0) coastlineLayer.addData(newCoastlines);
+                if (newKvarter.length > 0) kvarterLayer.addData(newKvarter);
+                if (newRoads.length > 0) roadLayer.addData(newRoads);
+
+            } catch (error) {
+                if (error.name !== 'AbortError') {
+                    loader.innerText = "Fel vid hämtning.";
+                    setTimeout(() => { if (!signal.aborted) loader.style.display = 'none'; }, 3000);
+                    return;
+                }
+            }
+            if (!signal.aborted) loader.style.display = 'none';
+        }
+
+        document.getElementById('fetchDataBtn').addEventListener('click', fetchBuildingsInView);
+
+        // --- SÖKFUNKTION ---
+        const executeSearch = async () => {
+            const query = document.getElementById('searchInput').value;
+            const resDiv = document.getElementById('searchResults');
+            
+            if (!query.trim()) { resDiv.classList.add('hidden'); return; }
+
+            resDiv.innerHTML = "<div class='p-2 text-yellow-400'>Söker...</div>";
+            resDiv.classList.remove('hidden');
+
+            try {
+                const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5&countrycodes=se`);
+                const data = await response.json();
+
+                if (data.length > 0) {
+                    resDiv.innerHTML = '<ul class="flex flex-col max-h-48 overflow-y-auto"></ul>';
+                    const ul = resDiv.querySelector('ul');
+                    
+                    data.forEach((item) => {
+                        const li = document.createElement('li');
+                        li.className = "cursor-pointer p-2 hover:bg-gray-700 border-b border-gray-700 last:border-b-0 text-gray-200 transition-colors";
+                        const nameParts = item.display_name.split(', ');
+                        li.innerHTML = `<div class="font-bold text-sm text-yellow-500">${nameParts[0]}</div><div class="text-[10px] text-gray-400 truncate">${nameParts.slice(1, 3).join(', ')}</div>`;
+                        
+                        li.onclick = () => {
+                            map.setView([parseFloat(item.lat), parseFloat(item.lon)], 14);
+                            resDiv.classList.add('hidden');
+                            document.getElementById('searchInput').value = nameParts[0];
+                        };
+                        ul.appendChild(li);
+                    });
+                } else { resDiv.innerHTML = "<div class='p-2 text-gray-400'>Hittade ingen plats.</div>"; }
+            } catch (error) { resDiv.innerHTML = "<div class='p-2 text-red-400'>Fel vid sökning.</div>"; }
+        };
+
+        document.getElementById('searchBtn').addEventListener('click', executeSearch);
+        document.getElementById('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); executeSearch(); } });
+
+        // --- UI REAKTIONER OCH FÄRGER ---
+        document.getElementById('showBuildings').addEventListener('change', (e) => { state.visibility.buildings = e.target.checked; map.getPane('buildingPane').style.display = e.target.checked ? 'block' : 'none'; });
+        document.getElementById('showWater').addEventListener('change', (e) => { state.visibility.water = e.target.checked; map.getPane('waterPane').style.display = e.target.checked ? 'block' : 'none'; });
+        document.getElementById('showKvarter').addEventListener('change', (e) => { state.visibility.kvarter = e.target.checked; map.getPane('kvarterPane').style.display = e.target.checked ? 'block' : 'none'; });
+        
+        document.getElementById('showCoastline').addEventListener('change', (e) => { 
+            state.visibility.coastline = e.target.checked; 
+            map.getPane('coastlinePane').style.display = e.target.checked ? 'block' : 'none';
+            updateWaterAndCoastlineStyles();
+        });
+
+        document.getElementById('showRoads').addEventListener('change', (e) => { state.visibility.roads = e.target.checked; map.getPane('roadPane').style.display = e.target.checked ? 'block' : 'none'; });
+
+        document.getElementById('weightBuilding').addEventListener('input', (e) => { state.weights.building = parseFloat(e.target.value); updateAllBuildingStyles(); });
+        document.getElementById('weightCoastline').addEventListener('input', (e) => { state.weights.coastline = parseFloat(e.target.value); updateWaterAndCoastlineStyles(); });
+        document.getElementById('weightRoad').addEventListener('input', (e) => { state.weights.road = parseFloat(e.target.value); updateRoadStyles(); });
+
+        document.getElementById('colorBuilding').addEventListener('input', (e) => { state.colors.building = e.target.value; updateAllBuildingStyles(); });
+        document.getElementById('colorHighlight').addEventListener('input', (e) => { state.colors.highlight = e.target.value; updateAllBuildingStyles(); });
+        document.getElementById('colorBg').addEventListener('input', (e) => { state.colors.bg = e.target.value; document.getElementById('map').style.backgroundColor = state.colors.bg; });
+        document.getElementById('colorWater').addEventListener('input', (e) => { state.colors.water = e.target.value; updateWaterAndCoastlineStyles(); });
+        document.getElementById('colorKvarter').addEventListener('input', (e) => { state.colors.kvarter = e.target.value; updateKvarterStyles(); });
+        document.getElementById('colorCoastline').addEventListener('input', (e) => { state.colors.coastline = e.target.value; updateWaterAndCoastlineStyles(); });
+        document.getElementById('colorRoad').addEventListener('input', (e) => { state.colors.road = e.target.value; updateRoadStyles(); });
+        document.getElementById('colorBuildingStroke').addEventListener('input', (e) => { state.colors.buildingStroke = e.target.value; updateAllBuildingStyles(); });
+        
+        document.getElementById('rasterOpacity').addEventListener('input', (e) => {
+            state.rasterOpacity = parseFloat(e.target.value);
+            document.querySelector('.leaflet-tile-pane').style.opacity = state.rasterOpacity;
+            document.getElementById('rasterOpacityValue').innerText = Math.round(state.rasterOpacity * 100) + '%';
+        });
+
+        // --- MATEMATISK EXPORT (Garanti för 100% perfekt utsnitt) ---
+        document.getElementById('exportSvgBtn').addEventListener('click', async () => {
+            if(!cropManager.active) return;
+            const btn = document.getElementById('exportSvgBtn');
+            const overlay = document.getElementById('exportOverlay');
+            
+            btn.disabled = true;
+            overlay.classList.remove('hidden');
+            overlay.classList.add('flex');
+            
+            // Paus för att UI ska hinna uppdatera sin loader
+            await new Promise(resolve => setTimeout(resolve, 50));
+
+            // Vi låser skalan till zoom 18 för knivskarp utskriftsupplösning,
+            // men vi skalar upp stroke-tjockleken så den matchar det du såg på skärmen (originalZoom).
+            const originalZoom = map.getZoom();
+            const exportZoom = 18;
+            const strokeScale = Math.pow(2, exportZoom - originalZoom);
+
+            const exportW = Math.round(cropManager.width_px);
+            const exportH = Math.round(cropManager.height_px);
+            const centerPt = map.project(cropManager.center, exportZoom);
+
+            // Hjälpfunktion för att bygga perfekta koordinater för SVG (inklusive polygonhål)
+            function buildSvgPath(latlngs, isPolygon) {
+                let depth = 0; let curr = latlngs;
+                while (Array.isArray(curr) && curr.length > 0) { depth++; curr = curr[0]; }
+                if (depth === 0) return '';
+                
+                if (depth === 1) { // Linje eller enkelring
+                    let d = '';
+                    for(let i=0; i<latlngs.length; i++) {
+                        const pt = map.project(latlngs[i], exportZoom);
+                        d += (i === 0 ? 'M' : 'L') + `${pt.x},${pt.y} `;
+                    }
+                    if(isPolygon) d += 'Z';
+                    return d;
+                } else { // MultiPolygon eller Polygon med hål
+                    let d = '';
+                    for(let i=0; i<latlngs.length; i++) {
+                        d += buildSvgPath(latlngs[i], isPolygon) + ' ';
+                    }
+                    return d.trim();
+                }
+            }
+
+            let rasterImages = '';
+            if (state.rasterOpacity > 0) {
+                const imgs = document.querySelectorAll('.leaflet-tile-pane img.leaflet-tile');
+                const mapRect = document.getElementById('map').getBoundingClientRect();
+                
+                imgs.forEach(img => {
+                    if (!img.complete || img.naturalWidth === 0) return;
+                    
+                    const rect = img.getBoundingClientRect();
+                    const x = rect.left - mapRect.left;
+                    const y = rect.top - mapRect.top;
+                    
+                    // Översätt tile-bilder till det stora SVG-koordinatsystemet
+                    const nwLatLng = map.containerPointToLatLng([x, y]);
+                    const seLatLng = map.containerPointToLatLng([x + rect.width, y + rect.height]);
+                    const nwPt = map.project(nwLatLng, exportZoom);
+                    const sePt = map.project(seLatLng, exportZoom);
+
+                    const tw = sePt.x - nwPt.x;
+                    const th = sePt.y - nwPt.y;
+
+                    const canvas = document.createElement("canvas");
+                    canvas.width = img.naturalWidth;
+                    canvas.height = img.naturalHeight;
+                    const ctx = canvas.getContext("2d");
+                    ctx.drawImage(img, 0, 0);
+                    
+                    try {
+                        const dataUrl = canvas.toDataURL("image/jpeg", 0.90);
+                        rasterImages += `<image href="${dataUrl}" x="${nwPt.x}" y="${nwPt.y}" width="${tw}" height="${th}" preserveAspectRatio="none" />`;
+                    } catch(e) { } // Blockerar fel om tile saknar cors
+                });
+            }
+
+            // Hämta vektorerna matematiskt via lagrets koordinater (istället för avklippta DOM-noder)
+            let vectorGroups = '';
+
+            if (state.visibility.kvarter) {
+                let paths = '';
+                kvarterLayer.eachLayer(layer => {
+                    paths += `<path d="${buildSvgPath(layer.getLatLngs(), true)}" fill="${state.colors.kvarter}" fill-rule="evenodd" />`;
+                });
+                vectorGroups += `<g class="kvarterPane">${paths}</g>`;
+            }
+
+            if (state.visibility.water) {
+                let paths = '';
+                const fillCol = state.colors.water;
+                const strokeCol = state.visibility.coastline ? state.colors.coastline : 'none';
+                const strokeW = state.visibility.coastline ? (state.weights.coastline * strokeScale) : 0;
+                waterLayer.eachLayer(layer => {
+                    paths += `<path d="${buildSvgPath(layer.getLatLngs(), true)}" fill="${fillCol}" stroke="${strokeCol}" stroke-width="${strokeW}" fill-rule="evenodd" />`;
+                });
+                vectorGroups += `<g class="waterPane">${paths}</g>`;
+            }
+
+            if (state.visibility.coastline) {
+                let paths = '';
+                coastlineLayer.eachLayer(layer => {
+                    paths += `<path d="${buildSvgPath(layer.getLatLngs(), false)}" fill="none" stroke="${state.colors.coastline}" stroke-width="${state.weights.coastline * strokeScale}" />`;
+                });
+                vectorGroups += `<g class="coastlinePane">${paths}</g>`;
+            }
+
+            if (state.visibility.roads) {
+                let paths = '';
+                roadLayer.eachLayer(layer => {
+                    paths += `<path d="${buildSvgPath(layer.getLatLngs(), false)}" fill="none" stroke="${state.colors.road}" stroke-width="${state.weights.road * strokeScale}" stroke-linecap="round" stroke-linejoin="round" />`;
+                });
+                vectorGroups += `<g class="roadPane">${paths}</g>`;
+            }
+
+            if (state.visibility.buildings) {
+                let paths = '';
+                buildingsLayer.eachLayer(layer => {
+                    const style = getBuildingStyle(layer.feature);
+                    paths += `<path d="${buildSvgPath(layer.getLatLngs(), true)}" fill="${style.fillColor}" stroke="${style.color}" stroke-width="${style.weight * strokeScale}" fill-rule="evenodd" />`;
+                });
+                vectorGroups += `<g class="buildingPane">${paths}</g>`;
+            }
+
+            // Bygg ihop SVG-dokumentet. Rotationen tillämpas matematiskt på en enorm yta och centreras perfekt.
+            const finalSvg = `
+            <svg xmlns="http://www.w3.org/2000/svg" width="${exportW}px" height="${exportH}px" viewBox="0 0 ${exportW} ${exportH}" style="background-color: ${state.colors.bg}; overflow: hidden;">
+                <rect x="0" y="0" width="${exportW}" height="${exportH}" fill="${state.colors.bg}" />
+                <g transform="translate(${exportW/2}, ${exportH/2}) rotate(${-cropManager.angle}) translate(${-centerPt.x}, ${-centerPt.y})">
+                    <g opacity="${state.rasterOpacity}">
+                        ${rasterImages}
+                    </g>
+                    ${vectorGroups}
+                </g>
+            </svg>`;
+            
+            const blob = new Blob([finalSvg], {type: "image/svg+xml;charset=utf-8"});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `Arkitektur_Vektor_${cropManager.format}_${cropManager.angle}deg.svg`;
+            a.click();
+
+            // Återställ UI
+            overlay.classList.add('hidden');
+            overlay.classList.remove('flex');
+            btn.disabled = false;
+        });
+
+    </script>
+</body>
+</html>
